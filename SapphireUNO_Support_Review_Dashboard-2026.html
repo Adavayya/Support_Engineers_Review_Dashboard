@@ -3389,7 +3389,7 @@ td.dataTables_empty{ text-align:center; color:var(--text-muted); padding:18px !i
             <!-- Add your Excel file names from the MSPData folder below.
                  Each option's value is the file's path relative to this
                  HTML file, and must be committed to the same repo. -->
-            <option value="MSPData/CallDump_06Oct26.xlsx">SupportCalls_April_TO_Oct-2026</option>
+            <option value="MSPData/CallDump_JuneTODec2026.xlsx">SupportCalls_June_TO_Dec-2026</option>
 
             <!-- Add more <option> entries here, following the same
                  MSPData/filename.xlsx pattern, e.g.:
@@ -10179,6 +10179,20 @@ function sappApplyGlobalFilters(rows, now){
     return true;
   });
 }
+window.SappFilt = (function(){
+  function ranges(){ const st = SAPP_FILTER_STATE; return {c:sappResolveRange(st.creationPreset, st.creationFrom, st.creationTo), r:sappResolveRange(st.resolutionPreset, st.resolutionFrom, st.resolutionTo), m:sappResolveRange(st.modifiedPreset, st.modifiedFrom, st.modifiedTo)}; }
+  function monthsRestricted(){ return Array.isArray(SELECTED_MONTHS) && typeof MONTHS !== 'undefined' && Array.isArray(MONTHS) && SELECTED_MONTHS.length > 0 && SELECTED_MONTHS.length < MONTHS.length; }
+  function active(){ return sappActiveFilterCount() > 0 || monthsRestricted(); }
+  function sig(){ const st = SAPP_FILTER_STATE, rg = ranges(), f = x => x ? x[0].getTime() + '-' + x[1].getTime() : ''; const chips = Object.keys(st.chips).filter(k => st.chips[k] && st.chips[k].size).sort().map(k => k + '=' + Array.from(st.chips[k]).sort().join('|')).join(';'); return [f(rg.c), f(rg.r), f(rg.m), chips, monthsRestricted() ? SELECTED_MONTHS.slice().sort().join(',') : ''].join('#'); }
+  function allowed(){ if(!active() || !(DATA && DATA.gov_rows)) return null; let rows = DATA.gov_rows; if(monthsRestricted()) rows = rows.filter(r => !r.creation_month || SELECTED_MONTHS.includes(r.creation_month)); rows = sappApplyGlobalFilters(rows, new Date(DATA.meta.last_data_date)); return new Set(rows.map(r => String(r.ticket_id))); }
+  function info(){ const st = SAPP_FILTER_STATE, rg = ranges(), lab = k => { const p = SAPP_TIMESCALE_PRESETS.find(x => x.key === k); return p ? p.label : k; }, parts = [], fd = d => d.toLocaleDateString('en-GB', {day:'2-digit', month:'short', year:'numeric'});
+    if(rg.c) parts.push('Created: ' + (st.creationPreset === 'custom' ? fd(rg.c[0]) + ' – ' + fd(rg.c[1]) : lab(st.creationPreset))); if(rg.r) parts.push('Resolved: ' + (st.resolutionPreset === 'custom' ? fd(rg.r[0]) + ' – ' + fd(rg.r[1]) : lab(st.resolutionPreset))); if(rg.m) parts.push('Last modified: ' + (st.modifiedPreset === 'custom' ? fd(rg.m[0]) + ' – ' + fd(rg.m[1]) : lab(st.modifiedPreset)));
+    SAPP_FILTERABLE_FIELDS.forEach(f => { const s = st.chips[f.key]; if(s && s.size){ const v = Array.from(s); parts.push(f.label + ': ' + (v.length > 3 ? v.slice(0, 3).join(', ') + ' +' + (v.length - 3) : v.join(', '))); } });
+    let range = rg.c ? {from:rg.c[0], to:rg.c[1], label:parts[0]} : null;
+    if(monthsRestricted()){ const ms = SELECTED_MONTHS.slice().sort(); parts.push('Months: ' + (ms.length > 3 ? ms[0] + ' … ' + ms[ms.length - 1] + ' (' + ms.length + ')' : ms.join(', '))); if(!range){ const a = ms[0].split('-'), b = ms[ms.length - 1].split('-'); range = {from:new Date(+a[0], +a[1] - 1, 1), to:new Date(+b[0], +b[1], 0, 23, 59, 59), label:'Months: ' + ms[0] + ' – ' + ms[ms.length - 1]}; } }
+    return {active:active(), parts:parts, range:range}; }
+  return {active:active, sig:sig, allowed:allowed, info:info};
+})();
 function sappActiveFilterCount(){
   const st = SAPP_FILTER_STATE;
   let n = 0;
@@ -42768,28 +42782,30 @@ const iso = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+
 const num = v => { if(v===null||v===undefined||v==='') return null; const n = parseFloat(v); return isFinite(n) ? n : null; };
 const pc = v => v===null ? '—' : (v*100).toFixed(1)+'%';
 const f2 = v => v===null ? '—' : String(+v.toFixed(2));
-let IDX = null, SRC = null, HIST = [], LINKS = [];
+let IDX = null, SRC = null, SIG = '', HIST = [], LINKS = [];
 
 /* ---------- data index ---------- */
 function index(){
   if(!(DATA && DATA.__sapp_clean_rows)) return null;
-  if(IDX && SRC === DATA.__sapp_clean_rows) return IDX;
+  const SF = window.SappFilt, sig = SF ? SF.sig() : '';
+  if(IDX && SRC === DATA.__sapp_clean_rows && SIG === sig) return IDX;
   const vol = DATA.ticket_volume_records, allowed = vol && vol.length ? new Set(vol.map(x=>x.external_id)) : null;
   const tmap = Object.assign({}, DEFAULT_OWNER_TEAM_MAP, DATA.meta.owner_team_map||{}), cmap = (typeof CUSTOMER_TOWER_MAP!=='undefined' && CUSTOMER_TOWER_MAP) || {};
   const asOf = dd(dt(DATA.meta.last_data_date) || new Date());
-  const rows = [];
+  const rows = [], extra = [], allowF = SF ? SF.allowed() : null;
   DATA.__sapp_clean_rows.forEach(r=>{
-    if(allowed && !allowed.has(r.external_id)) return;
+    if(allowF && !allowF.has(String(r.external_id))) return;
+    const outside = !!(allowed && !allowed.has(r.external_id));
     const c = dt(r.creation_time); if(!c) return;
     const rd = dt(r.resolved_date) || dt(r.resolve_time), st = r.current_status || '', open = !DONE.has(st);
-    const cl = open ? null : (dt(r.closed_time)||rd||dt(r.deferred_time)||dt(r.customer_agreed_time)||c); rows.push({cl, skip:st==='Cancel'||st==='Duplicate', r, id:String(r.ticket_id||r.external_id||''), ext:String(r.external_id||''), eng:r.owner||r.assign_owner_name||'Unassigned', cust:r.customer_name||'(No customer)', team:tmap[r.owner]||'No Team',
+    const cl = open ? null : (dt(r.closed_time)||rd||dt(r.deferred_time)||dt(r.customer_agreed_time)||c); rows.push({cl, outside, skip:st==='Cancel'||st==='Duplicate', r, id:String(r.ticket_id||r.external_id||''), ext:String(r.external_id||''), eng:r.owner||r.assign_owner_name||'Unassigned', cust:r.customer_name||'(No customer)', team:tmap[r.owner]||'No Team',
       tower:cmap[r.customer_name]||'Standard', svc:r.service||'', sev:r.severity||'', st, open, c, rd: rd||null, cm:iso(c).slice(0,7), age: open ? Math.floor((asOf-dd(c))/DAY) : null,
-      days: rd ? (rd-c)/DAY : null, rating: num(r.service_rating)});
+      days: rd ? (rd-c)/DAY : null, rating: num(r.service_rating)}); const last = rows[rows.length-1]; if(outside){ rows.pop(); extra.push(last); }
   });
   const uniq = f => [...new Set(rows.map(f))].filter(Boolean);
-  SRC = DATA.__sapp_clean_rows;
-  return IDX = {rows, asOf, engs:uniq(x=>x.eng).filter(e=>e!=='Unassigned'), custs:uniq(x=>x.cust), teams:uniq(x=>x.team), sevs:uniq(x=>x.sev), svcs:uniq(x=>x.svc), statuses:uniq(x=>x.st),
-    byId:new Map(rows.flatMap(x=>[[x.id.toLowerCase(),x],[x.ext.toLowerCase(),x]]))};
+  SRC = DATA.__sapp_clean_rows; SIG = sig;
+  return IDX = {filt:SF ? SF.info() : {active:false, parts:[], range:null}, allowedF:allowF, rows, asOf, engs:uniq(x=>x.eng).filter(e=>e!=='Unassigned'), custs:uniq(x=>x.cust), teams:uniq(x=>x.team), sevs:uniq(x=>x.sev), svcs:uniq(x=>x.svc), statuses:uniq(x=>x.st),
+    byId:new Map(rows.concat(extra).flatMap(x=>[[x.id.toLowerCase(),x],[x.ext.toLowerCase(),x]]))};
 }
 
 /* ---------- reading the question ---------- */
@@ -42829,9 +42845,10 @@ function fixTypos(t, X){
     known.forEach(k=>{ if(k[0]!==w[0] && k.length<7) return; const d = lev(w,k); if(d<bd && d<=lim){ bd = d; best = k; } }); return best || w; }).join(' ');
 }
 function parse(q, X){
-  let t = ' '+q.toLowerCase().replace(/[“”"']/g,' ').replace(/\s+/g,' ').trim()+' ';
+  const phr = [...q.matchAll(/["“”]([^"“”]{3,})["“”]/g)].map(m=>m[1].trim()); let qq = q; phr.forEach(p=>{ qq = qq.replace(p,' '); });
+  let t = ' '+qq.toLowerCase().replace(/[“”"']/g,' ').replace(/\s+/g,' ').trim()+' ';
   t = fixTypos(t, X);
-  const o = {q, f:{}, notes:[]};
+  const o = {q, f:{}, notes:[], phrases:phr};
   o.periods = parsePeriods(t, X.asOf); o.period = o.periods[0] || null;
   const engs = matchNames(t, X.engs, 4); if(engs.length) o.f.eng = engs;
   const custs = matchNames(t, X.custs, 5); if(custs.length) o.f.cust = custs;
@@ -42845,7 +42862,8 @@ function parse(q, X){
   o.openOnly = /\b(open|pending|outstanding|backlog|unresolved|not resolved|ageing|aging|older than)\b/.test(t) || !!o.minAge;
   o.finishedOnly = /\b(resolved|closed|completed|finished)\b/.test(t) && !o.openOnly;
   const status = X.statuses.filter(s=>s.length>4 && wordIn(t, s.toLowerCase())); if(status.length && !o.openOnly){ o.f.st = status; o.finishedOnly = false; }
-  const tid = [...t.matchAll(/[a-z0-9][a-z0-9\-_\/]{3,}/g)].map(x=>x[0]).find(x=>X.byId.has(x)); if(tid) o.ticket = X.byId.get(tid);
+  { const seen = new Set(), found = [], miss = []; [...t.matchAll(/[a-z0-9][a-z0-9\-_\/:.]*[a-z0-9]/g)].map(x=>x[0]).forEach(tok=>{ if(seen.has(tok)) return; seen.add(tok); const hit = X.byId.get(tok); if(hit){ if(!found.includes(hit)) found.push(hit); } else if(/\d{4}-\d{2}-\d{2}:\d+/.test(tok) || /^[a-z]{1,4}\d{3,}$/.test(tok) || /^\d{2,4}[-\/]\d+[-\/:]\d+$/.test(tok) && tok.includes(':')) miss.push(tok); });
+    o.tickets = found; o.missingIds = miss; o.ticket = found[0] || null; }
   // metric
   if(/\b(csat|rating|ratings|satisfaction|rated)\b/.test(t)) o.metric = 'csat';
   else if(/\b(mttr|mean time|average resolution|avg resolution|turnaround|resolution time|time to resolve)\b/.test(t)) o.metric = 'mttr';
@@ -42897,6 +42915,12 @@ function parse(q, X){
   o.avgAge = /\b(average|avg|mean)\s+age\b/.test(t);
   const tn = t.match(/\btop\s+(\d+)\b|\b(\d+)\s+(?:most|highest|lowest|worst|best|oldest|newest|latest|recent)\b|\b(?:first|last)\s+(\d+)\s+tickets?\b/); o.top = tn ? +(tn[1]||tn[2]||tn[3]) : null;
   o.asc = /\b(lowest|least|worst|bottom|fewest|minimum|smallest)\b/.test(t); o.best = /\b(best|fastest|shortest|quickest)\b/.test(t);
+  o.kw = keywords(phr.length ? phr.join(' ') : q, o, X);
+  o.latest = /\b(latest|recent|newest|last updated|most recent)\b[^?]*\b(updates?|activity|tickets?|cases?|incidents?|requests?|changes?)\b|\bwhat(?:'?s| is| are)? (new|happening|going on|changed)\b|\bwhat has changed\b/.test(t) && !(o.tickets&&o.tickets.length) && !o.kpi && !o.flow && !o.act && !o.upc;
+  const strong = !!(o.kpi||o.flow||o.act||o.upc||o.risk||o.esc2||o.reply||o.post||o.agingB||o.tier||o.compare||o.distinct||o.avgAge||o.breach||o.oldest||o.metric!=='count'||o.group);
+  o.searchSoft = !strong && !o.latest && (o.phrases.length>0 || o.kw.length>=2);
+  o.search = o.kw.length>0 && !o.latest && /\b(about|regarding|related to|relating to|concerning|titled|title|mention\w*|contain\w*|issues? (with|on|in)|problems? (with|in)|search|keyword|with the word|error|failing|failed|not working|outage)\b/.test(t) && !(o.kpi||o.flow||o.act||o.upc||o.risk||o.esc2||o.reply||o.post||o.agingB||o.tier||o.compare||o.distinct||o.avgAge||o.breach||o.oldest||o.metric!=='count'||(o.group&&!o.search));
+  if(o.search || o.latest || o.searchSoft){ o.summary = false; o.about = false; o.listTickets = false; }
   if(o.flow) delete o.f.st;
   if(o.metric==='mttr') o.asc = o.asc ? false : (o.best || /\b(lowest|smallest)\b/.test(t));
   return o;
@@ -42937,25 +42961,26 @@ function describe(o, X){
   const bits = []; const f = o.f;
   if(f.eng) bits.push('engineer: '+f.eng.join(', ')); if(f.cust) bits.push('customer: '+f.cust.join(', ')); if(f.team) bits.push('team: '+f.team.join(', ')); if(f.level) bits.push('level: '+f.level); if(f.tower) bits.push('tower: '+f.tower.join(', '));
   if(f.svc) bits.push(f.svc.join(', ')); if(f.sev) bits.push('severity: '+f.sev.join(', ')); if(f.st) bits.push('status: '+f.st.join(', '));
-  return (o.period ? 'period: '+o.period.label : 'period: all uploaded data ('+nice(X.rows.reduce((m,x)=>x.c<m?x.c:m, X.asOf))+' – '+nice(X.asOf)+')')+(bits.length?' · '+bits.join(' · '):'');
+  return (o.period ? 'period: '+o.period.label : 'period: '+(X.filt&&X.filt.active?'the Global Filter selection':'all uploaded data')+' ('+nice(X.rows.reduce((m,x)=>x.c<m?x.c:m, X.asOf))+' – '+nice(X.asOf)+')')+(bits.length?' · '+bits.join(' · '):'');
 }
 const COLS = [['id','Ticket ID'],['eng','Engineer'],['cust','Customer'],['team','Team'],['tower','Tower'],['svc','Service'],['sev','Severity'],['st','Status'],['created','Created'],['resolved','Resolved'],['age','Open age (days)'],['days','Elapsed days'],['rating','Rating']];
-const recs = list => list.map(x=>({id:x.id, eng:x.eng, cust:x.cust, team:x.team, tower:x.tower, svc:x.svc, sev:x.sev, st:x.st, created:nice(x.c), resolved:x.rd?nice(x.rd):'', age:x.age===null?'':x.age, days:x.days===null?'':+x.days.toFixed(2), rating:x.rating===null?'':x.rating}));
+const recs = list => list.map(x=>({ticket_id:x.r.ticket_id||x.id, id:x.id, eng:x.eng, cust:x.cust, team:x.team, tower:x.tower, svc:x.svc, sev:x.sev, st:x.st, created:nice(x.c), resolved:x.rd?nice(x.rd):'', age:x.age===null?'':x.age, days:x.days===null?'':+x.days.toFixed(2), rating:x.rating===null?'':x.rating}));
 const drill = (title, list) => ()=>openDrilldown(title, recs(list), COLS.map(([key,label])=>({key,label})), 'Ask_'+title.replace(/[^A-Za-z0-9]+/g,'_').slice(0,50), [['Tickets', String(list.length)]]);
 const link = (fn, html) => `<a href="#" class="bot-link" data-go="${LINKS.push(fn)-1}">${html}</a>`;
 function answer(q){
   const X = index(); if(!X) return {html:'Upload the call dump first, then ask me about it.'};
   const o = parse(q, X);
-  if(o.ticket){ const x = o.ticket, r = x.r; const rows = [['Ticket', x.id],['Customer', x.cust],['Owner', x.eng+' ('+x.team+')'],['Tower', x.tower],['Service', x.svc],['Severity', x.sev],['Status', x.st],['Created', nice(x.c)],['Resolved', x.rd?nice(x.rd):'—'],['Open age', x.age===null?'—':x.age+' days'],['Rating', x.rating===null?'—':String(x.rating)],['Title', r.title||'']];
-    return {html:'<b>Ticket '+esc(x.id)+'</b>'+tbl(['Field','Value'], rows.filter(a=>a[1]!=='').map(a=>[a[0],esc(a[1])])), read:'ticket lookup', list:[x], title:'Ticket '+x.id}; }
-  const understood = o.act || o.upc || o.risk || o.esc2 || o.reply || o.post || o.agingB || o.tier || o.flow || o.kpi || o.breach || o.summary || o.oldest || o.compare || o.listTickets || o.distinct || o.avgAge || o.period || Object.keys(o.f).length || o.group || o.minAge || o.openOnly || o.finishedOnly || o.metric!=='count' || /\b(tickets?|cases?|incidents?|requests?|how many|count|total|volume|number of)\b/.test(q.toLowerCase());
-  if(!understood){ const ts = textSearch(X, q); if(ts) return ts; }
+  if((o.tickets && o.tickets.length) || (o.missingIds && o.missingIds.length)) return ticketAnswer(X, o, q);
+  const understood = o.search || o.searchSoft || o.latest || o.act || o.upc || o.risk || o.esc2 || o.reply || o.post || o.agingB || o.tier || o.flow || o.kpi || o.breach || o.summary || o.oldest || o.compare || o.listTickets || o.distinct || o.avgAge || o.period || Object.keys(o.f).length || o.group || o.minAge || o.openOnly || o.finishedOnly || o.metric!=='count' || /\b(tickets?|cases?|incidents?|requests?|how many|count|total|volume|number of)\b/.test(q.toLowerCase());
+  if(!understood){ const ts = searchAnswer(X, o, q, filterRows(X, o)); if(ts) return ts; }
   const askHelp = /\b(help|what can you|what do you|capabilit|how do i use|how to use|examples?)\b/.test(q.toLowerCase());
   if(!understood) return {html:(askHelp?'I answer questions about the data you uploaded. Ask in your own words — KPIs, SLAs, MTTR, CSAT, FCR, ticket counts, open and ageing tickets, comparisons between engineers, customers or periods, and individual tickets by number. For example:':'I did not catch what you want to know. I can answer things like:')+tbl(['Try'], SUGGEST.slice(0,5).map(x=>[esc(x)]))};
   const base = filterRows(X, o);
   if(o.period && !o.period.from) return {html:'I could not read that date range.'};
   const basis = o.metric==='open' || o.metric==='count' && !o.finishedOnly || (o.metric==='sla') ? 'c' : 'r';
   base.forEach(x=>{ x._b = o.metric; });
+  if(o.search || o.searchSoft){ const sb = searchBase(X, o); const sa = searchAnswer(X, o, q, sb); if(sa) return sa; if(!o.searchSoft || o.phrases.length) return {html:'No tickets match <b>'+esc(o.kw.join(' · '))+'</b>'+(Object.keys(o.f).length?' for '+esc(describe(o,X).replace(/^period: [^·]*·?\s*/,'')):'')+'. I searched the ticket title, description, root cause, customer and ticket ID. Try a different keyword, or give me a ticket ID.', read:'keyword search: '+o.kw.join(', ')}; }
+  if(o.latest) return latestAnswer(X, o, q, base);
   if(o.act) return actionAnswer(X, o, q, /\b(due|overdue|deadline)\b/.test(q.toLowerCase()) ? 'due' : 'top');
   if(o.upc) return upcomingAnswer(X, o, q);
   if(o.post) return casesAnswer(X, o, q, 'post');
@@ -43026,7 +43051,8 @@ const kfmt = (v, kind) => v===null ? '—' : kind==='pct' ? pc(v) : kind==='days
 const tfmt = (d) => d[4]==='pct' ? pc(d[2]) : d[4]==='days' ? f2(d[2])+' d' : d[4]==='rating' ? f2(d[2]) : String(d[2]);
 const RAGC = a => a===null ? '' : a>=1 ? 'background:#c6efce;color:#006100' : a>=.75 ? 'background:#ffeb9c;color:#9c5700' : 'background:#ffc7ce;color:#9c0006';
 const cell = (txt, a) => `<span style="display:inline-block;padding:1px 7px;border-radius:6px;font-weight:600;${RAGC(a)}">${txt}</span>`;
-const defaultPeriods = X => parsePeriods(' last month this month ', X.asOf);
+const defaultPeriods = X => (X.filt && X.filt.range) ? [fpPeriod(X)] : parsePeriods(' last month this month ', X.asOf);
+const fpPeriod = X => { const r = X.filt.range; return {from:dd(r.from), to:dd(r.to), label:'selected period ('+nice(dd(r.from))+' – '+nice(dd(r.to))+')'}; };
 function kpiAnswer(X, o, base, q){
   const periods = o.periods.length ? o.periods : defaultPeriods(X), eng = o.f.eng ? o.f.eng.join(', ') : null;
   if(o.group==='eng' && !(o.f.eng && o.f.eng.length===1)){
@@ -43036,7 +43062,7 @@ function kpiAnswer(X, o, base, q){
     const cols = [['r_im','1st resp IM'],['res_im','Resolution IM'],['mttr_all','MTTR all'],['csat','CSAT'],['fcr72','FCR 72h']];
     const barC = barChart(res.map(a=>({label:a.e, values:[(a.w||0)*100]})), ['Weighted achievement %'], v=>v.toFixed(1)+'%', 'KPI weighted achievement by engineer');
     const html = `<span class="bot-sub">Measurable KPIs for ${esc(p.label)}; each row's weighted achievement uses the KRA weights of the KPIs that have data. Click a name for that engineer's full KPI table.</span>`+tabs([['Table', tbl(['Engineer','Weighted achievement','KPIs met'].concat(cols.map(c=>c[1])), res.map(a=>[link(()=>ask('KPI performance for '+a.e), esc(a.e)), cell(pc(a.w), a.w), a.met+' of '+a.meas].concat(cols.map(c=>{ const d = KDEF.find(k=>k[0]===c[0]), r = a.v[c[0]]; return cell(kfmt(r.value,d[4]), achOf(r.value,d[2],d[3])); }))))],['Chart', barC]]);
-    return {html, read:describe(o,X).replace(/period: all uploaded data[^·]*·?\s*/,'')+'KPI performance by engineer, '+p.label, export_:{headers:['Engineer','Weighted achievement','KPIs met','KPIs measured'].concat(cols.map(c=>c[1])), rows:res.map(a=>[a.e, a.w===null?'':+(a.w*100).toFixed(1)+'%', a.met, a.meas].concat(cols.map(c=>{ const r = a.v[c[0]]; return r.value===null?'':+(+r.value).toFixed(3); })))}};
+    return {html, read:(r0=>r0+(r0?' · ':''))(describe(o,X).replace(/period: (all uploaded data|the Global Filter selection)[^·]*·?\s*/,'').trim())+'KPI performance by engineer, '+p.label, export_:{headers:['Engineer','Weighted achievement','KPIs met','KPIs measured'].concat(cols.map(c=>c[1])), rows:res.map(a=>[a.e, a.w===null?'':+(a.w*100).toFixed(1)+'%', a.met, a.meas].concat(cols.map(c=>{ const r = a.v[c[0]]; return r.value===null?'':+(+r.value).toFixed(3); })))}};
   }
   const calc = periods.map(p=>{ let ws = 0, ts = 0, met = 0, meas = 0; const rows = KDEF.map(d=>{ const r = kv(d, base, p, X), a = achOf(r.value, d[2], d[3]); if(a!==null){ ws += a*d[5]; ts += d[5]; meas++; if(a>=1) met++; } return {d, r, a}; }); return {p, rows, w:ts?ws/ts:null, met, meas}; });
   const head = '<th>KPI</th><th>Target</th>'+calc.map(c=>'<th>'+esc(c.p.label.split(' (')[0])+'</th>').join('');
@@ -43044,7 +43070,7 @@ function kpiAnswer(X, o, base, q){
     +'<tr><td><b>Weighted achievement of measured KPIs</b></td><td></td>'+calc.map(c=>'<td><b>'+cell(pc(c.w), c.w)+'</b> <span class="bot-sub">'+c.met+' of '+c.meas+' met</span></td>').join('')+'</tr>';
   const kt = tiles(calc.map((c,i)=>['Weighted achievement · '+c.p.label.split(' (')[0], c.w===null?'—':pc(c.w), c.met+' of '+c.meas+' measured KPIs met', PAL[i%PAL.length]]));
   const html = '<b>KPI performance'+(eng?' – '+esc(eng):'')+'</b>'+kt+'<div class="bot-tw"><table class="bot-t"><thead><tr>'+head+'</tr></thead><tbody>'+body+'</tbody></table></div><span class="bot-sub">Covers the KPIs the call dump can measure. Green = target met, amber ≥75% of target, red below. SLA, ratings, MTTR and FCR use the same rules as the KPI Tracker. Click a value to see its tickets (breached tickets for SLA KPIs). The judgement-based KPIs are entered in the KRA &amp; KPI Review section.</span>';
-  return {html, read:describe(o,X).replace(/period: all uploaded data[^·]*·?\s*/,'')+(o.periods.length?'':'defaulted to last month and this month'), export_:{headers:['KPI','Target'].concat(calc.map(c=>c.p.label.split(' (')[0]+' – actual', ).concat([])).concat(calc.map(c=>c.p.label.split(' (')[0]+' – achievement')), rows:KDEF.map((d,i)=>[d[1], d[2]].concat(calc.map(c=>c.rows[i].r.value===null?'':+(+c.rows[i].r.value).toFixed(4))).concat(calc.map(c=>c.rows[i].a===null?'':+(c.rows[i].a*100).toFixed(1)+'%')))}};
+  return {html, read:(r0=>r0+(r0&&!o.periods.length?' · ':''))(describe(o,X).replace(/period: (all uploaded data|the Global Filter selection)[^·]*·?\s*/,'').trim())+(o.periods.length?'':'defaulted to last month and this month'), export_:{headers:['KPI','Target'].concat(calc.map(c=>c.p.label.split(' (')[0]+' – actual', ).concat([])).concat(calc.map(c=>c.p.label.split(' (')[0]+' – achievement')), rows:KDEF.map((d,i)=>[d[1], d[2]].concat(calc.map(c=>c.rows[i].r.value===null?'':+(+c.rows[i].r.value).toFixed(4))).concat(calc.map(c=>c.rows[i].a===null?'':+(c.rows[i].a*100).toFixed(1)+'%')))}};
 }
 function summaryAnswer(X, o, base){
   const periods = o.periods.length ? o.periods : defaultPeriods(X);
@@ -43069,6 +43095,88 @@ function compareAnswer(X, o, base, q){
   return {html:'<span class="bot-sub">'+esc(res[0].r.unit)+'</span><div class="bot-tw"><table class="bot-t"><thead><tr><th>Period</th><th>Value</th><th>Tickets used</th><th>Change</th></tr></thead><tbody>'+body+'</tbody></table></div>', read:describe(o,X).replace(/period: [^·]*/,'periods compared: '+periods.map(p=>p.label.split(' (')[0]).join(' vs ')), export_:{headers:['Period','Value','Tickets'], rows:res.map(a=>[a.p.label, a.r.value===null?'':+(+a.r.value).toFixed(3), a.r.n])}};
 }
 const STOP = new Set('what which that this with from have there their about show give tell list many much does were been will would could should please data uploaded tickets ticket cases case incidents incident requests request found find when where whose into than then them they these those'.split(' '));
+/* ---------- ticket look-ups and keyword search ---------- */
+const ago = d => { if(!d) return ''; const h = (Date.now()-d.getTime())/36e5; return h<1 ? 'under an hour ago' : h<48 ? Math.round(h)+' h ago' : Math.round(h/24)+' days ago'; };
+const trunc = (v, n) => { v = String(v||'').replace(/\s+/g,' ').trim(); return v.length>n ? v.slice(0,n-1)+'…' : v; };
+const EVENTS = [['Created','creation_time'],['Assigned','assign_time'],['Acknowledged','acknowledged_time'],['Work in progress','work_in_progress_time'],['Waiting on customer','waiting_on_customer_time'],['Information provided by customer','information_provided_time'],['Under observation','under_observation_time'],['Under sales discussion','under_sales_discussion_time'],['Issue resurfaced','issue_resurfaced_time'],['Reopened','reopen_time'],['Resolved – pending confirmation','resolved_pending_time'],['Resolved','resolve_time'],['Customer accepted','customer_accept_time'],['Customer denied','customer_deny_time'],['Customer agreed','customer_agreed_time'],['Closed','closed_time'],['Cancelled','cancel_time'],['Marked duplicate','duplicate_time'],['Deferred','deferred_time']];
+function ticketFacts(x, pro){
+  const r = x.r, now = new Date(), ev = []; EVENTS.forEach(([l,k])=>{ const d = dt(r[k]); if(d) ev.push([l, d]); });
+  const mod = dt(r.update_time), e1 = dt(r.last_email_sent_time), e2 = dt(r.lastbefore_email_time), f1 = String(r.last_email_from||'').trim(), f2 = String(r.lastbefore_email_from||'').trim();
+  const ours = f => /@sapphireims\.com/i.test(f);
+  if(mod) ev.push(['Last modified in the platform', mod]); if(e1) ev.push(['Email from '+(f1||'—')+(f1?(ours(f1)?' (our team)':' (customer)'):''), e1]); if(e2) ev.push(['Earlier email from '+(f2||'—')+(f2?(ours(f2)?' (our team)':' (customer)'):''), e2]);
+  ev.sort((a,b)=>b[1]-a[1]); const last = ev[0];
+  const waiting = x.open && e1 && f1 && !ours(f1);
+  const p = pro && pro.find(d=>String(d.ticketId).toLowerCase()===x.id.toLowerCase() || String(d.ticketId).toLowerCase()===x.ext.toLowerCase());
+  return {ev, last, waiting, e1, f1, ours:ours(f1), mod, p, now};
+}
+function ticketView(x, F){
+  const r = x.r, P = F.p && F.p.primary, rows = [];
+  const add = (k, v) => { if(v!==null && v!==undefined && String(v).trim()!=='') rows.push([k, v]); };
+  let head = '<b>'+esc(x.id)+'</b>'+(x.ext && x.ext!==x.id ? ' <span class="bot-sub">('+esc(x.ext)+')</span>' : '')+' · '+esc(x.cust)+' <span class="bot-pillk" style="background:'+(x.open?'#ea580c':'#16a34a')+'">'+esc(x.st)+'</span>';
+  const title = r.title ? '<div style="margin:4px 0;font-weight:600">'+esc(trunc(r.title,220))+'</div>' : '';
+  const lat = F.last ? '<div class="bot-hero" style="border-left:6px solid #8b3fd1"><div class="bot-hl" style="color:#8b3fd1">LATEST UPDATE</div><div style="margin-top:2px"><b>'+esc(F.last[0])+'</b> — '+esc(hhmm(F.last[1]))+' <span class="bot-sub">('+esc(ago(F.last[1]))+')</span></div>'+
+    (F.e1 ? '<div class="bot-sub" style="margin-top:3px">Last email: '+(F.f1?'from <b>'+esc(F.f1)+'</b>'+(F.ours?' (our team)':' (customer)'):'sender not recorded')+' on '+esc(hhmm(F.e1))+(F.waiting?' — <b style="color:#e11d48">customer is waiting for our reply ('+esc(ago(F.e1).replace(' ago',''))+')</b>':'')+'</div>' : '<div class="bot-sub" style="margin-top:3px">No email recorded on this ticket.</div>')+
+    (P ? '<div style="margin-top:6px"><b>Next action'+(F.p.priority?' ('+esc(F.p.priority)+')':'')+':</b> '+esc(actionOf(F.p))+' <span class="bot-sub">· due '+esc(P.due||'—')+'</span></div>' : (x.open ? '<div class="bot-sub" style="margin-top:6px">No SLA / rule deviation flagged by the proactive engine.</div>' : ''))+'</div>' : '';
+  add('Title', r.title ? trunc(r.title,300) : ''); add('Description', trunc(r.description, 400)); add('Customer', x.cust); add('Service · severity', [x.svc, x.sev].filter(Boolean).join(' · ')); add('Owner', x.eng+' ('+x.team+')'); add('Current tier', r.assign_to);
+  add('L1 / L2 / SME', [r.assign_to_l1_engineer, r.assign_to_l2_engineer, r.assign_to_sme].filter(Boolean).join(' / ')); add('Status', x.st); add('Created', hhmm(x.c)+' ('+(x.age!==null?x.age+' days open':'closed')+')');
+  add('First response SLA', [r.first_response_sla_status, r.first_response_sla_breached?'breached: '+r.first_response_sla_breached:''].filter(Boolean).join(' · ')); add('Resolution SLA', [r.resolution_sla_status, r.resolution_sla_target_end_time?'target end '+hhmm(dt(r.resolution_sla_target_end_time)):'', r.resolution_sla_breached?'breached: '+r.resolution_sla_breached:''].filter(Boolean).join(' · '));
+  add('Subsequent response SLA breached', r.subsequent_response_breached); add('EDOC', r.edoc ? nice(dt(r.edoc)) : ''); add('Escalation', [r.escalation_type, r.reason_for_escalation].filter(Boolean).join(' — '));
+  add('Resolution', [r.resolution_type, r.resolution_code].filter(Boolean).join(' · ')); add('Root cause', trunc(r.rca, 400)); add('Rating', x.rating===null?'':x.rating+' / 5'+(r.feedback?' — '+trunc(r.feedback,160):''));
+  const tl = F.ev.length ? tbl(['When','Event','How long ago'], F.ev.slice(0,40).map(e=>[esc(hhmm(e[1])), esc(e[0]), esc(ago(e[1]))])) : '<div class="bot-sub">No timestamps recorded.</div>';
+  return head+title+lat+tabs([['Details', tbl(['Field','Value'], rows.map(a=>[esc(a[0]), esc(a[1])]))],['Activity timeline', tl]]);
+}
+function ticketAnswer(X, o, q){
+  const list = o.tickets || [], miss = o.missingIds || []; const pro = (list.length ? proDataset() : null);
+  const facts = list.map(x=>ticketFacts(x, pro));
+  const missHtml = miss.length ? '<div class="bot-sub" style="margin:6px 0;color:#e11d48">Not found in the uploaded data: <b>'+miss.map(esc).join(', ')+'</b>. Check the ID or ticket reference.'+((X.filt&&X.filt.active)?' The ticket may also be outside the current Global Filter ('+esc(X.filt.parts.join(' · '))+').':'')+'</div>' : '';
+  if(!list.length) return {html:missHtml || 'I could not find those tickets.', read:'ticket look-up'};
+  const sheets = [{name:'Latest update', headers:['Ticket','Reference','Customer','Title','Owner','Status','Last activity','When','Last email from','Last email time','Customer waiting for reply','Next action','Due'], rows:list.map((x,i)=>{ const F = facts[i]; return [x.id, x.ext, x.cust, trunc(x.r.title,200), x.eng, x.st, F.last?F.last[0]:'', F.last?hhmm(F.last[1]):'', F.f1, F.e1?hhmm(F.e1):'', F.waiting?'Yes':'No', F.p?actionOf(F.p):'', F.p&&F.p.primary?F.p.primary.due||'':'']; })},
+    {name:'Timeline', headers:['Ticket','When','Event'], rows:list.flatMap((x,i)=>facts[i].ev.map(e=>[x.id, hhmm(e[1]), e[0]]))}];
+  let html;
+  if(list.length===1) html = missHtml+ticketView(list[0], facts[0]);
+  else { const sum = tbl(['Ticket','Customer','Title','Owner','Status','Latest update','Last email','Next action'], list.map((x,i)=>{ const F = facts[i]; return [idLink(x.id), esc(x.cust), esc(trunc(x.r.title,70)), esc(x.eng), esc(x.st), F.last?esc(F.last[0])+' <span class="bot-sub">'+esc(hhmm(F.last[1]))+' ('+esc(ago(F.last[1]))+')</span>':'—', F.e1?esc(F.f1||'—')+' <span class="bot-sub">'+esc(hhmm(F.e1))+'</span>'+(F.waiting?' <b style="color:#e11d48">waiting</b>':''):'—', F.p?esc(trunc(actionOf(F.p),90)):(x.open?'—':'Closed')]; }));
+    html = missHtml+'<span class="bot-sub">Latest update for '+list.length+' tickets. Open a tab for the full detail of each one.</span>'+tabs([['Summary', sum]].concat(list.slice(0,12).map((x,i)=>[x.id, ticketView(x, facts[i])]))); }
+  return {html, read:'ticket look-up · '+list.map(x=>x.id).join(', '), sheets, export_:{headers:sheets[0].headers, rows:sheets[0].rows}, list, title:'Tickets · '+list.map(x=>x.id).join(', '), follow:['What is the top action for the day?','Which customers are waiting for our reply?','Which tickets are going to violate next?']};
+}
+const KWSTOP = new Set(('a an the and or of in on at to for from by with without about regarding related relating concerning is are was were be been being do does did have has had can could should would will shall may might what which who whom whose when where why how that this these those there their them they it its our your my me us we you i show give tell list find get fetch search display see check any all some every each many much more most less least other another same such only own than then too very just also into over under again further once here out off up down not no nor if else because until while latest update updates status state details detail info information case cases ticket tickets incident incidents request requests issue issues problem problems call calls please need want like see look looking know let lets mention mentions mentioning mentioned contain contains containing containing titled title word words keyword keywords having raised logged created opened closed resolved pending open number count total today yesterday week month year last current previous next this since between across per via using use used tower towers standard team teams engineer engineers customer customers severity level tier critical medium high low is there any like').split(/\s+/));
+function keywords(q, o, X){
+  const names = new Set(); [].concat(o.f.eng||[], o.f.cust||[]).forEach(n=>String(n).toLowerCase().split(/[^a-z0-9]+/).forEach(w=>{ if(w) names.add(w); }));
+  const mon = 'january february march april june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec'.split(' ');
+  return q.toLowerCase().replace(/[“”"'’]/g,' ').split(/[^a-z0-9\-_.]+/).map(w=>w.replace(/^[-_.]+|[-_.]+$/g,'')).filter(w=>w.length>=3 && !KWSTOP.has(w) && !names.has(w) && !mon.includes(w) && !/^\d{4}$/.test(w) && !/^l[12]$|^sme$|^msp$|^vas$/.test(w));
+}
+function searchBase(X, o){ const o2 = Object.assign({}, o, {f:Object.assign({}, o.f)}); delete o2.f.svc; delete o2.f.st; delete o2.f.sev; let b = filterRows(X, o2); if(o.openOnly) b = b.filter(x=>x.open); else if(o.finishedOnly) b = b.filter(x=>FINISHED.has(x.st)); if(o.period) b = b.filter(x=>inP(x.c, o.period)); return b; }
+const norm = v => String(v||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function searchAnswer(X, o, q, base){
+  const sa = searchCore(X, o, q, base); if(sa) return sa;
+  if(o.f.cust){ const o2 = Object.assign({}, o, {f:Object.assign({}, o.f)}); delete o2.f.cust; const b2 = searchBase(X, o2), r = searchCore(X, o, q, b2); if(r){ r.html = '<div class="bot-sub" style="margin-bottom:6px;color:#b45309">Nothing matched under '+esc(o.f.cust.join(', '))+', so these are matches across all customers.</div>'+r.html; return r; } }
+  return null; }
+function searchCore(X, o, q, base){
+  const kw = o.kw && o.kw.length ? o.kw : keywords(q, o, X); if(!kw.length) return null;
+  const hay = x => ((x.r.title||'')+' '+(x.r.description||'')+' '+(x.r.rca||'')+' '+(x.r.resolution||'')+' '+x.cust+' '+x.id+' '+x.ext+' '+x.eng).toLowerCase();
+  const ph = (o.phrases||[]).map(norm).filter(Boolean); let hits = [], mode = 'all';
+  if(ph.length){ hits = base.map(x=>{ const h = norm(hay(x)); return {x, n:ph.every(p=>h.includes(p))?kw.length||1:0}; }).filter(a=>a.n>0); if(hits.length) mode = 'phrase'; }
+  if(!hits.length){ hits = base.map(x=>{ const h = hay(x); let n = 0; kw.forEach(w=>{ if(h.includes(w)) n++; }); return {x, n}; }).filter(a=>a.n>0); const full = hits.filter(a=>a.n===kw.length); if(full.length) hits = full; else if(kw.length>1) mode = 'any'; }
+  if(o.searchSoft && !o.search && mode==='any') return null;
+  if(!hits.length) return null;
+  hits.sort((a,b)=>b.n-a.n || b.x.c-a.x.c); const l = hits.map(a=>a.x), shown = l.slice(0,25);
+  if(l.length<=5 && mode!=='any'){ const a = ticketAnswer(X, {tickets:l, missingIds:[]}, q); a.html = '<span class="bot-sub">'+l.length+' ticket'+(l.length===1?'':'s')+' found by '+(mode==='phrase'?'title text':'keywords')+' <b>'+esc(mode==='phrase'?(o.phrases||[]).join(' · '):kw.join(' · '))+'</b> — showing full details.</span>'+a.html; a.read = 'search '+(mode==='phrase'?'for the exact text':'by keywords')+': '+(mode==='phrase'?o.phrases.join(' | '):kw.join(', '))+' → '+l.length+' match'+(l.length===1?'':'es'); return a; }
+  const byS = new Map(); l.forEach(x=>{ (byS.get(x.st)||byS.set(x.st,[]).get(x.st)).push(x); }); const byC = new Map(); l.forEach(x=>{ (byC.get(x.cust)||byC.set(x.cust,[]).get(x.cust)).push(x); });
+  const html = '<b>'+l.length.toLocaleString()+'</b> ticket'+(l.length===1?'':'s')+' '+(mode==='all'?'matching':'matching at least one of')+' <b>'+esc(kw.join(' · '))+'</b> <span class="bot-sub">(searched title, description, root cause, customer and ticket ID)</span>'+
+    tabs([['Tickets', tbl(['Ticket','Title','Customer','Owner','Status','Created','Last update'], shown.map(x=>[idLink(x.id), esc(trunc(x.r.title,90)), esc(x.cust), esc(x.eng), esc(x.st), esc(nice(x.c)), x.r.update_time?esc(nice(dt(x.r.update_time))):'—']))+(l.length>25?'<span class="bot-sub">Showing 25 of '+l.length.toLocaleString()+' — use View all or export.</span>':'')],
+      ['By status', tbl(['Status','Tickets'], [...byS].sort((a,b)=>b[1].length-a[1].length).map(([n,v])=>[link(drill(n+' · '+q, v), esc(n)), String(v.length)]))],
+      ['By customer', tbl(['Customer','Tickets'], [...byC].sort((a,b)=>b[1].length-a[1].length).map(([n,v])=>[link(drill(n+' · '+q, v), esc(n)), String(v.length)]))+barChart([...byC].sort((a,b)=>b[1].length-a[1].length).slice(0,10).map(([n,v])=>({label:n, values:[v.length]})), ['Tickets'], null, 'Matching tickets by customer')]]);
+  const sh = [{name:'Matches', headers:['Ticket','Reference','Title','Customer','Owner','Status','Created','Last update'], rows:l.map(x=>[x.id, x.ext, trunc(x.r.title,300), x.cust, x.eng, x.st, nice(x.c), x.r.update_time?nice(dt(x.r.update_time)):''])}];
+  return {html, read:'keyword search: '+kw.join(', ')+(mode==='any'?' (any word)':' (all words)'), list:l, title:'Matches · '+kw.join(' '), sheets:sh, export_:{headers:sh[0].headers, rows:sh[0].rows}, follow:['What is the top action for the day?','Summary for last month','Open tickets by customer']};
+}
+
+function latestAnswer(X, o, q, base){
+  const p = o.period; let l = base.filter(x=>!p || inP(dt(x.r.update_time)||x.c, p)); if(o.openOnly) l = l.filter(x=>x.open);
+  l = l.slice().sort((a,b)=>(dt(b.r.update_time)||b.c)-(dt(a.r.update_time)||a.c)); if(!l.length) return {html:'No tickets found for that selection ('+esc(describe(o,X))+').', read:describe(o,X)};
+  const lim = o.top || 15, shown = l.slice(0,lim);
+  const html = '<b>Most recently updated tickets</b> <span class="bot-sub">'+(l.length>lim?'(latest '+lim+' of '+l.length.toLocaleString()+')':'('+l.length+')')+' · click a ticket for its full latest update</span>'+tbl(['Ticket','Title','Customer','Owner','Status','Last update','Last email'], shown.map(x=>{ const u = dt(x.r.update_time)||x.c, e = dt(x.r.last_email_sent_time); return [idLink(x.id), esc(trunc(x.r.title,80)), esc(x.cust), esc(x.eng), esc(x.st), esc(hhmm(u))+' <span class="bot-sub">'+esc(ago(u))+'</span>', e?esc(String(x.r.last_email_from||'—'))+' <span class="bot-sub">'+esc(hhmm(e))+'</span>':'—']; }));
+  const sh = [{name:'Latest updates', headers:['Ticket','Title','Customer','Owner','Status','Last update','Last email from','Last email time'], rows:l.map(x=>[x.id, trunc(x.r.title,300), x.cust, x.eng, x.st, hhmm(dt(x.r.update_time)||x.c), x.r.last_email_from||'', dt(x.r.last_email_sent_time)?hhmm(dt(x.r.last_email_sent_time)):''])}];
+  return {html, read:describe(o,X)+' · sorted by last modified', list:l, title:q, sheets:sh, export_:{headers:sh[0].headers, rows:sh[0].rows}};
+}
 function textSearch(X, q){
   const tok = q.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>=4 && !STOP.has(w)); if(!tok.length) return null;
   const l = X.rows.filter(x=>{ const h = ((x.r.title||'')+' '+x.cust+' '+(x.r.rca||'')).toLowerCase(); return tok.every(w=>h.includes(w)); }); if(!l.length) return null;
@@ -43105,7 +43213,7 @@ const fmtN = n => Math.round(n).toLocaleString();
 
 /* ---------- logged vs closed ---------- */
 function flowAnswer(X, o, base, q){
-  const p0 = o.period || parsePeriods(' this month ', X.asOf)[0], from = p0.from, to = p0.to > X.asOf ? dd(X.asOf) : p0.to, P = {from, to};
+  const p0 = o.period || ((X.filt && X.filt.range) ? fpPeriod(X) : parsePeriods(' this month ', X.asOf)[0]), from = p0.from, to = p0.to > X.asOf ? dd(X.asOf) : p0.to, P = {from, to};
   const span = Math.round((to-from)/864e5)+1; const g = ['day','week','month'].includes(o.group) ? o.group : span<=62 ? 'day' : span<=200 ? 'week' : 'month';
   const pad = n => (n<10?'0':'')+n, key = d => g==='month' ? d.getFullYear()+'-'+pad(d.getMonth()+1) : (g==='week' ? add(d,-d.getDay()) : d), kstr = d => { const k = key(d); return typeof k==='string' ? k : k.getFullYear()+'-'+pad(k.getMonth()+1)+'-'+pad(k.getDate()); };
   const lab = ks => { if(g==='month'){ const [y,m] = ks.split('-'); return nice(new Date(+y,+m-1,1)).slice(3); } const [y,m,d] = ks.split('-'); const dt = new Date(+y,+m-1,+d); return (g==='week'?'wk ':'')+nice(dt).slice(0,6); };
@@ -43136,13 +43244,13 @@ const KRANK = {crit:0, post:1, breach:2, risk:3}, KNAME = {crit:'Critical – Ac
 function okItem(o, d){ const f = o.f, tw = d._tower || d.tower; if(f.eng && !f.eng.includes(d.owner)) return false; if(f.cust && !f.cust.includes(d.customer)) return false; if(f.team && !f.team.includes(d.team)) return false; if(f.level && String(d.team).split(/\s*-\s*/)[0]!==f.level) return false; if(f.tower && !f.tower.includes(tw)) return false; return true; }
 function okUpc(o, r){ const f = o.f; if(f.eng && !f.eng.includes(r.eng)) return false; if(f.cust && !f.cust.includes(r.cust)) return false; if(f.team && !f.team.includes(r.team)) return false; if(f.level && String(r.team).split(/\s*-\s*/)[0]!==f.level) return false; if(f.tower && !f.tower.includes(r.tower)) return false; return true; }
 const actionOf = d => (d.primary && (d.primary.feedback || d.primary.action)) || 'Review manually.';
-function drillItems(title, items){ const recsI = items.map((d,i)=>({n:i+1, id:d.ticketId, cat:KNAME[d._ntf]||d.priority, cust:d.customer, owner:d.owner, team:d.team, st:d.status, age:d.ageDays===null?'':d.ageDays, rule:(d.primary.ruleId||'')+' · '+(d.primary.name||''), due:d.primary.due||'', act:actionOf(d)}));
+function drillItems(title, items){ const recsI = items.map((d,i)=>({n:i+1, ticket_id:d.ticketId, id:d.ticketId, cat:KNAME[d._ntf]||d.priority, cust:d.customer, owner:d.owner, team:d.team, st:d.status, age:d.ageDays===null?'':d.ageDays, rule:(d.primary.ruleId||'')+' · '+(d.primary.name||''), due:d.primary.due||'', act:actionOf(d)}));
   return ()=>openDrilldown(title, recsI, [['n','#'],['id','Ticket'],['cat','Category'],['cust','Customer'],['owner','Owner'],['team','Team'],['st','Status'],['age','Age (days)'],['rule','Rule'],['due','Due'],['act','Action']].map(([key,label])=>({key,label})), 'Ask_'+title.replace(/[^A-Za-z0-9]+/g,'_').slice(0,40), [['Items', String(items.length)]]); }
-function drillUpc(title, rows){ const rc = rows.map(r=>({id:r.id, param:r.param, sev:r.sev, cust:r.cust, eng:r.eng, team:r.team, st:r.st, due:hhmm(r.due), left:r.hrs===null?'':(r.hrs<0?'overdue by '+f2(-r.hrs)+' h':f2(r.hrs)+' h left'), basis:r.basis}));
+function drillUpc(title, rows){ const rc = rows.map(r=>({ticket_id:r.id, id:r.id, param:r.param, sev:r.sev, cust:r.cust, eng:r.eng, team:r.team, st:r.st, due:hhmm(r.due), left:r.hrs===null?'':(r.hrs<0?'overdue by '+f2(-r.hrs)+' h':f2(r.hrs)+' h left'), basis:r.basis}));
   return ()=>openDrilldown(title, rc, [['id','Ticket'],['param','Compliance parameter'],['sev','Severity'],['cust','Customer'],['eng','Engineer'],['team','Team'],['st','Status'],['due','Due at'],['left','Time'],['basis','Basis']].map(([key,label])=>({key,label})), 'Ask_'+title.replace(/[^A-Za-z0-9]+/g,'_').slice(0,40), [['Rows', String(rows.length)]]); }
 const idLink = id => link(()=>ask(String(id)), esc(id));
 function loadPro(){ const P = window.SappPro; if(!P) return null; try{ return P.ntf(); }catch(e){ console.error(e); return null; } }
-function upcRows(o){ const U = window.SappUpc; if(!U) return {rows:[], asof:new Date()}; try{ const r = U.rows(new Date()); return {rows:r.rows.filter(x=>okUpc(o,x)), asof:r.asof, dataDate:r.dataDate}; }catch(e){ console.error(e); return {rows:[], asof:new Date()}; } }
+function upcRows(o){ const U = window.SappUpc; if(!U) return {rows:[], asof:new Date()}; try{ const r = U.rows(new Date()); const al = window.SappFilt ? window.SappFilt.allowed() : null; return {rows:r.rows.filter(x=>(!al || al.has(String(x.id))) && okUpc(o,x)), asof:r.asof, dataDate:r.dataDate}; }catch(e){ console.error(e); return {rows:[], asof:new Date()}; } }
 function actionAnswer(X, o, q, mode){
   const all = loadPro(); if(!all) return {html:'The action-item engine is not ready yet. Upload the call dump and wait for the dashboard to finish loading, then ask again.'};
   const items = all.filter(d=>okItem(o,d)).sort((a,b)=>(KRANK[a._ntf]-KRANK[b._ntf]) || ((b.hasEscalation?1:0)-(a.hasEscalation?1:0)) || ((b.ageDays||0)-(a.ageDays||0)));
@@ -43188,7 +43296,7 @@ function riskAnswer(X, o, q){
   const sh = [{name:'Risk summary', headers:['Measure','Open cases','Share'], rows:[['Total open cases', ds.length, '100%']].concat(tl.map(t=>[t[0], +t[1].replace(/,/g,''), ''])).concat(risks.map(([n,l])=>[n, l.length, pc(l.length/ds.length)]))}];
   return {html, read:'open cases · proactive rule engine'+(Object.keys(o.f).length?' · '+describe(o,X).replace(/^period: [^·]*·?\s*/,''):''), sheets:sh, export_:{headers:sh[0].headers, rows:sh[0].rows}, follow:['What is the top action for the day?','Which tickets need escalation?','Aging analysis of open tickets','Ownership of open tickets by tier']};
 }
-function drillCases(title, ds){ const rc = ds.map(d=>({id:d.ticketId, cust:d.customer, owner:d.owner, team:d.team, tier:d.tier, st:d.status, pr:d.priority, age:d.ageDays===null?'':d.ageDays, rule:d.primary?(d.primary.ruleId||'')+' · '+(d.primary.name||''):'', due:d.primary?d.primary.due||'':'', act:d.primary?actionOf(d):''}));
+function drillCases(title, ds){ const rc = ds.map(d=>({ticket_id:d.ticketId, id:d.ticketId, cust:d.customer, owner:d.owner, team:d.team, tier:d.tier, st:d.status, pr:d.priority, age:d.ageDays===null?'':d.ageDays, rule:d.primary?(d.primary.ruleId||'')+' · '+(d.primary.name||''):'', due:d.primary?d.primary.due||'':'', act:d.primary?actionOf(d):''}));
   return ()=>openDrilldown(title, rc, [['id','Ticket'],['cust','Customer'],['owner','Owner'],['team','Team'],['tier','Tier'],['st','Status'],['pr','Priority'],['age','Age (days)'],['rule','Rule'],['due','Due'],['act','Action']].map(([key,label])=>({key,label})), 'Ask_'+title.replace(/[^A-Za-z0-9]+/g,'_').slice(0,40), [['Cases', String(ds.length)]]); }
 function casesAnswer(X, o, q, kind){
   const ds0 = proDataset(); if(!ds0) return {html:'The proactive engine is not ready yet. Upload the call dump first.'};
@@ -43267,7 +43375,7 @@ function css(){ if(document.getElementById('botStyle')) return; const st = docum
 #botBtn:hover{transform:translateY(-1px) scale(1.06);box-shadow:0 6px 20px rgba(86,10,145,.65),inset 0 1px 0 rgba(255,255,255,.4)}
 #botBtn::after{content:"";position:absolute;top:-3px;right:-3px;width:11px;height:11px;border-radius:50%;background:#22c55e;border:2px solid var(--panel,#fff);animation:botPulse 2s infinite}
 @keyframes botPulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.6)}70%{box-shadow:0 0 0 7px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
-#drilldownOverlay{z-index:9300 !important}
+#drilldownOverlay{z-index:9300 !important}#engReportOverlay,#scoreOverlay,#krsModal{z-index:9350 !important}#govDetailOverlay,#proTicketDetailOverlay,#delegTimelineOverlay{z-index:9400 !important}
 #botOv{position:fixed;inset:0;background:rgba(15,10,35,.5);backdrop-filter:blur(2px);z-index:9100;display:none}#botOv.on{display:block}
 #botDr{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(1600px,80vw);min-width:min(760px,calc(100vw - 24px));height:88vh;background:var(--panel);z-index:9101;border-radius:18px;box-shadow:0 24px 70px rgba(10,5,40,.55);display:none;flex-direction:column;overflow:hidden;border:1px solid var(--line)}#botDr.on{display:flex}#botDr.fs{top:0;left:0;transform:none;width:100vw;height:100vh;min-width:0;border-radius:0;border:0}
 .bot-h{padding:8px 18px;background:var(--brand-grad);color:#fff;display:flex;align-items:center;gap:12px}.bot-h .bot-logo{width:32px;height:32px;border-radius:12px;background:rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center}
@@ -43286,6 +43394,7 @@ function css(){ if(document.getElementById('botStyle')) return; const st = docum
 .bot-tabbar{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:6px 0 8px;flex-wrap:wrap}.bot-tab{border:0;background:transparent;padding:7px 14px;font-size:12.5px;font-weight:600;color:var(--ink-dim);cursor:pointer;border-bottom:3px solid transparent}.bot-tab.on{color:#8b3fd1;border-bottom-color:#8b3fd1}.bot-pane{display:none}.bot-pane.on{display:block}
 .bot-hero{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--panel-2);margin:6px 0 4px}.bot-hl{font-size:10.5px;font-weight:800;letter-spacing:.1em;color:#e11d48}.bot-pillk{display:inline-block;color:#fff;border-radius:999px;padding:1px 9px;font-size:10.5px;font-weight:700;white-space:nowrap}
 .bot-chart{color:var(--ink-dim);margin:6px 0;max-width:1100px}
+.bot-filt{display:none;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 18px 0;padding:5px 12px;border-radius:9px;background:#fff4e5;border:1px solid #f5c26b;color:#7a4a00;font-size:12px}.bot-filt b{color:#b45309}.bot-filt em{margin-left:auto;font-style:normal;font-weight:600}
 .bot-act{display:flex;gap:8px;padding:8px 14px 12px;flex-wrap:wrap;border-top:1px dashed var(--line);align-items:center}.bot-act button,.bot-chip{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer}.bot-act .pri{background:var(--brand-grad);color:#fff;border:0}.bot-act button:hover,.bot-chip:hover{background:#8b3fd1;color:#fff}.bot-act .lbl{font-size:11.5px;color:var(--ink-dim)}`;
   document.head.appendChild(st); }
 const ICON = '<svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="9.5" width="18" height="12.5" rx="4.5" fill="rgba(255,255,255,.16)"/><path d="M14 9.5V6"/><circle cx="14" cy="4.6" r="1.4" fill="#fde68a" stroke="#fde68a"/><circle cx="10.2" cy="15.3" r="1.7" fill="#67e8f9" stroke="none"/><circle cx="17.8" cy="15.3" r="1.7" fill="#67e8f9" stroke="none"/><path d="M10.8 19.1h6.4"/><path d="M2.6 14.5v3.4M25.4 14.5v3.4"/><path d="M22.5 3l.8 1.8 1.8.8-1.8.8-.8 1.8-.8-1.8-1.8-.8 1.8-.8z" fill="#fde68a" stroke="none"/></svg>';
@@ -43294,7 +43403,9 @@ function chartPng(card, name){ const w = card.querySelector('.bot-pane.on .bot-c
   const W = +w.getAttribute('width'), H = +w.getAttribute('height'), img = new Image(); img.onload = ()=>{ const cv = document.createElement('canvas'); cv.width = W*2; cv.height = H*2; const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0,0,cv.width,cv.height); cx.drawImage(img,0,0,cv.width,cv.height); cv.toBlob(b=>dl(name+'.png', b)); }; img.src = 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(str); }
 function csvOf(sheet){ const q = v => { v = v===null||v===undefined ? '' : String(v); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }; return '\ufeff'+[sheet.headers].concat(sheet.rows).map(r=>r.map(q).join(',')).join('\r\n'); }
 const cardName = q => 'Ask_'+q.replace(/[^A-Za-z0-9]+/g,'_').slice(0,40);
-function addCard(q, a){ const log = document.getElementById('botLog'); const em = log.querySelector('.bot-empty'); if(em) em.remove();
+function filtNote(){ const X = index(); return (X && X.filt && X.filt.active) ? X.filt : null; }
+function refreshFilt(){ const el = document.getElementById('botFilt'); if(!el) return; const X = index(), f = filtNote(); if(!f){ el.style.display = 'none'; return; } el.style.display = 'flex'; el.innerHTML = '<b>Global Filter active</b><span>'+esc(f.parts.join('  ·  '))+'</span><em>'+(X?X.rows.length.toLocaleString():0)+' tickets in scope — answers use only this selection</em>'; }
+function addCard(q, a){ refreshFilt(); const fN = filtNote(); if(fN) a = Object.assign({}, a, {read:'Global Filter: '+fN.parts.join(', ')+(a.read?' · '+a.read:'')}); const log = document.getElementById('botLog'); const em = log.querySelector('.bot-empty'); if(em) em.remove();
   const card = document.createElement('div'); card.className = 'bot-card'; const t = new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
   card.innerHTML = '<div class="bot-ch"><b>'+esc(q)+'</b><span>'+t+'</span><button type="button" title="Remove" aria-label="Remove">&times;</button></div><div class="bot-cb"></div>';
   card.querySelector('.bot-ch button').onclick = ()=>{ card.remove(); if(!log.children.length) emptyState(); };
@@ -43316,8 +43427,8 @@ function ask(q){ q = (q||'').trim(); if(!q) return; LINKS = []; closeMenu();
   let a; try{ a = answer(q); }catch(e){ console.error(e); a = {html:'Sorry, I could not work that out ('+esc(e.message)+'). Try rephrasing, for example “MTTR by engineer last month”.'}; }
   addCard(q, a); }
 function emptyState(){ document.getElementById('botLog').innerHTML = '<div class="bot-empty"><div class="big">💬</div><h4>Ask anything about your uploaded data</h4><div>Click the bar above to pick a ready-made question, or just type your own — KPIs, logged &amp; closed cases, SLA, MTTR, CSAT, open tickets, engineers, customers. Each answer comes with a table, charts and quick export.</div></div>'; }
-function stats(){ const X = index(), el = document.getElementById('botStats'); if(!X){ el.innerHTML = '<div class="bot-st"><b>—</b><span>Upload the call dump first</span></div>'; return; }
-  const open = X.rows.filter(x=>x.open && !x.skip).length; el.innerHTML = [[X.rows.length.toLocaleString(),'Tickets in data'],[open.toLocaleString(),'Open now'],[X.engs.length,'Engineers'],[X.custs.length,'Customers'],[nice(X.asOf),'Data up to']].map(a=>'<div class="bot-st"><b>'+esc(String(a[0]))+'</b><span>'+a[1]+'</span></div>').join(''); }
+function stats(){ refreshFilt(); const X = index(), el = document.getElementById('botStats'); if(!X){ el.innerHTML = '<div class="bot-st"><b>—</b><span>Upload the call dump first</span></div>'; return; }
+  const open = X.rows.filter(x=>x.open && !x.skip).length; el.innerHTML = [[X.rows.length.toLocaleString(),(X.filt&&X.filt.active?'Tickets in selection':'Tickets in data')],[open.toLocaleString(),'Open now'],[X.engs.length,'Engineers'],[X.custs.length,'Customers'],[nice(X.asOf),'Data up to']].map(a=>'<div class="bot-st"><b>'+esc(String(a[0]))+'</b><span>'+a[1]+'</span></div>').join(''); }
 let HL = -1, SKIP = false;
 function renderMenu(){ const v = document.getElementById('botIn').value.trim().toLowerCase(), m = document.getElementById('botMenu'); let h = '', n = 0;
   CATS.forEach(([c, items])=>{ const it = items.filter(x=>!v || x.toLowerCase().includes(v) || v.split(/\s+/).every(w=>x.toLowerCase().includes(w))); if(it.length) h += '<div class="bot-mc">'+esc(c)+'</div>'+it.map(x=>{ n++; return '<button type="button" class="bot-mi" data-q="'+esc(x)+'">'+esc(x)+'</button>'; }).join(''); });
@@ -43333,7 +43444,7 @@ function mount(){
   const ov = document.createElement('div'); ov.id = 'botOv'; ov.onclick = close; document.body.appendChild(ov);
   const dr = document.createElement('div'); dr.id = 'botDr'; dr.setAttribute('role','dialog'); dr.setAttribute('aria-label','Ask the data');
   dr.innerHTML = '<div class="bot-h"><div class="bot-logo">'+ICON+'</div><div><h3>Ask the data</h3><p>Answers come only from your uploaded call dump · everything runs in this browser</p></div><div class="bot-hb"><button type="button" id="botFs" title="Toggle full screen">⛶ Full screen</button><button type="button" id="botClr">Clear answers</button><button type="button" id="botX" aria-label="Close">✕ Close</button></div></div><div id="botStats"></div>'+
-    '<div id="botAskW"><form id="botAsk" autocomplete="off"><span style="font-size:14px">🔎</span><input id="botIn" placeholder="Ask a question about your data" autocomplete="off"><button id="botGo" type="submit">Ask</button></form><div id="botMenu"></div></div><div id="botLog"></div>';
+    '<div id="botFilt" class="bot-filt"></div><div id="botAskW"><form id="botAsk" autocomplete="off"><span style="font-size:14px">🔎</span><input id="botIn" placeholder="Ask a question about your data" autocomplete="off"><button id="botGo" type="submit">Ask</button></form><div id="botMenu"></div></div><div id="botLog"></div>';
   document.body.appendChild(dr);
   const inp = dr.querySelector('#botIn'), menu = dr.querySelector('#botMenu');
   const fsb = dr.querySelector('#botFs'); const setFs = on=>{ dr.classList.toggle('fs', on); fsb.textContent = on ? '🗗 Exit full screen' : '⛶ Full screen'; };
